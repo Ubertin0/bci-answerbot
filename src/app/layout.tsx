@@ -77,16 +77,9 @@ export default function RootLayout({
         <meta httpEquiv="Referrer-Policy" content="strict-origin-when-cross-origin" />
         <meta httpEquiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=()" />
       </head>
-      <body>
-        <noscript>
-          <iframe
-            src="https://www.googletagmanager.com/ns.html?id=GTM-TTT5QVPC"
-            height="0"
-            width="0"
-            style={{ display: 'none', visibility: 'hidden' }}
-          />
-        </noscript>
-        {children}
+       <body>                                                                                                                                                         
+        <GoogleTagManager gtmId="GTM-TTT5QVPC" />                                                                                                                    
+        {children}                                                                                                                                                   
       </body>
     </html>
   );
