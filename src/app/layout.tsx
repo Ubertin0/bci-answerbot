@@ -1,5 +1,5 @@
-import type { Metadata } from 'next';
 import './globals.css';
+import type { Metadata } from 'next';
 import { GoogleTagManager } from '@next/third-parties/google';
 
 export const metadata: Metadata = {
@@ -77,9 +77,9 @@ export default function RootLayout({
         <meta httpEquiv="Referrer-Policy" content="strict-origin-when-cross-origin" />
         <meta httpEquiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=()" />
       </head>
-       <body>                                                                                                                                                         
-        <GoogleTagManager gtmId="GTM-TTT5QVPC" />                                                                                                                    
-        {children}                                                                                                                                                   
+      <GoogleTagManager gtmId="GTM-TTT5QVPC" />
+      <body> 
+        {children} 
       </body>
     </html>
   );
