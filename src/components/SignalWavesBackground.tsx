@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect, useRef } from 'react';
 
 const VERTEX_SHADER = `
@@ -45,8 +47,6 @@ const FRAGMENT_SHADER = `
 
 export default function SignalWavesBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const rafRef = useRef(0);
-  const isVisibleRef = useRef(true);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -55,14 +55,14 @@ export default function SignalWavesBackground() {
     const gl = canvas.getContext('webgl', { antialias: false, alpha: true });
     if (!gl) return;
 
-    function createShader(gl: WebGLRenderingContext, type: number, source: string) {
-      const shader = gl.createShader(type);
+    function createShader(context: WebGLRenderingContext, type: number, source: string) {
+      const shader = context.createShader(type);
       if (!shader) return null;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        console.error(gl.getShaderInfoLog(shader));
-        gl.deleteShader(shader);
+      context.shaderSource(shader, source);
+      context.compileShader(shader);
+      if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+        console.error(context.getShaderInfoLog(shader));
+        context.deleteShader(shader);
         return null;
       }
       return shader;
@@ -85,10 +85,11 @@ export default function SignalWavesBackground() {
 
     const posBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1, -1, 0, 1, -1, 0, -1, 1, 0,
-      -1, 1, 0, 1, -1, 0, 1, 1, 0,
-    ]), gl.STATIC_DRAW);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0]),
+      gl.STATIC_DRAW
+    );
 
     const posLoc = gl.getAttribLocation(program, 'position');
     gl.enableVertexAttribArray(posLoc);
@@ -102,44 +103,78 @@ export default function SignalWavesBackground() {
     const uFreq = gl.getUniformLocation(program, 'u_frequency');
     const uOp = gl.getUniformLocation(program, 'u_opacity');
 
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const startTime = Date.now();
+    let rafId: number | null = null;
+    let isVisible = false;
+    let disposed = false;
+
     function resize() {
       if (!canvas || !gl) return;
       const dpr = Math.min(window.devicePixelRatio, 1.5);
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
+      canvas.width = canvas.clientWidth * dpr;
+      canvas.height = canvas.clientHeight * dpr;
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
-    resize();
-    window.addEventListener('resize', resize);
 
-    const startTime = Date.now();
-
-    function render() {
-      if (!gl || !isVisibleRef.current) {
-        rafRef.current = requestAnimationFrame(render);
-        return;
-      }
+    function drawFrame() {
+      if (!gl) return;
       const elapsed = (Date.now() - startTime) / 1000;
       gl.uniform1f(uTime, elapsed);
       gl.uniform1f(uAmp, 0.15);
       gl.uniform1f(uFreq, 8.0);
-      gl.uniform1f(uOp, 0.4);
+      gl.uniform1f(uOp, 0.25);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
-      rafRef.current = requestAnimationFrame(render);
     }
-    rafRef.current = requestAnimationFrame(render);
+
+    function renderLoop() {
+      if (disposed || !isVisible) {
+        rafId = null;
+        return;
+      }
+      drawFrame();
+      rafId = requestAnimationFrame(renderLoop);
+    }
+
+    function startLoop() {
+      if (!prefersReducedMotion && rafId === null && !disposed) {
+        rafId = requestAnimationFrame(renderLoop);
+      }
+    }
+
+    function stopLoop() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    const handleResize = () => {
+      resize();
+      if (prefersReducedMotion) drawFrame();
+    };
+
+    resize();
+    window.addEventListener('resize', handleResize);
+    drawFrame();
 
     const observer = new IntersectionObserver(
-      ([entry]) => { isVisibleRef.current = entry.isIntersecting; },
+      ([entry]) => {
+        isVisible = entry.isIntersecting;
+        if (isVisible) {
+          startLoop();
+        } else {
+          stopLoop();
+        }
+      },
       { threshold: 0 }
     );
     observer.observe(canvas);
 
     return () => {
-      cancelAnimationFrame(rafRef.current);
-      window.removeEventListener('resize', resize);
+      disposed = true;
+      stopLoop();
+      window.removeEventListener('resize', handleResize);
       observer.disconnect();
     };
   }, []);
@@ -147,6 +182,7 @@ export default function SignalWavesBackground() {
   return (
     <canvas
       ref={canvasRef}
+      aria-hidden="true"
       style={{
         position: 'absolute',
         top: 0,

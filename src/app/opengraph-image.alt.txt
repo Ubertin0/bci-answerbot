@@ -1,0 +1,1 @@
+BCI | Balandin Cloud Infrastructure — Корпоративный RAG-агент для автоматизации L1-поддержки по 152-ФЗ

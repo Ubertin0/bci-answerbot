@@ -10,17 +10,17 @@ export default function DemoSection() {
     >
       <SignalWavesBackground />
 
-      <div className="relative z-10 max-w-[1100px] mx-auto px-6 lg:px-10">
+      <div className="relative z-10 max-w-[1140px] mx-auto px-6 lg:px-10">
         <div className="text-center mb-12">
           <h2
             className="fade-blur-element font-heading font-bold text-white leading-tight mb-4"
             style={{ fontSize: 'clamp(1.5rem, 3vw, 2.5rem)' }}
           >
-            Калькулятор окупаемости BCI-агента
+            Калькулятор окупаемости RAG-агента
           </h2>
-          <p className="fade-blur-element font-mono text-warmgray text-sm max-w-[700px] mx-auto">
-            Оцените финансовую эффективность внедрения On-Premise RAG-агента BCI. 
-            Переведите неконтролируемый OpEx в фиксированный CapEx и защитите корпоративные данные.
+          <p className="fade-blur-element font-mono text-warmgray/80 text-sm max-w-[700px] mx-auto">
+            Сравните экономику трёх контуров — РФ-облака 152-ФЗ, аренды GPU и собственного
+            On-Premise сервера — на реальных цифрах вашей поддержки.
           </p>
         </div>
 

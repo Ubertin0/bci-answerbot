@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect, useRef } from 'react';
 
 const VERTEX_SHADER = `
@@ -64,7 +66,6 @@ const FRAGMENT_SHADER = `
 
   vec3 sampleColorA(vec2 uv) {
     float n = fbm(uv * 3.0 + u_time * 0.2);
-    // Near-black base — charcoal with warm micro-texture
     return vec3(0.02, 0.02, 0.015) + n * 0.03;
   }
 
@@ -108,9 +109,7 @@ const FRAGMENT_SHADER = `
     }
     float mouseDist = length(uv - u_mouse);
     float mouseInfluence = smoothstep(0.5, 0.0, mouseDist);
-    // Increased cursor glow for contrast on dark background
     color += u_mouseVel * mouseInfluence * 1.2;
-    // Strong darkening — near-black canvas for white text readability
     color = clamp(color * 0.25 + 0.02, 0.0, 1.0);
     gl_FragColor = vec4(color, 1.0);
   }
@@ -118,14 +117,6 @@ const FRAGMENT_SHADER = `
 
 export default function MetallicInkBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const glRef = useRef<WebGLRenderingContext | null>(null);
-  const programRef = useRef<WebGLProgram | null>(null);
-  const uniformsRef = useRef<Record<string, WebGLUniformLocation | null>>({});
-  const mouseRef = useRef({ x: 0.5, y: 0.5, prevX: 0.5, prevY: 0.5, vel: 0 });
-  const mixFactorRef = useRef(0);
-  const startTimeRef = useRef(Date.now());
-  const rafRef = useRef(0);
-  const isVisibleRef = useRef(true);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -133,16 +124,15 @@ export default function MetallicInkBackground() {
 
     const gl = canvas.getContext('webgl', { antialias: false, alpha: false });
     if (!gl) return;
-    glRef.current = gl;
 
-    function createShader(gl: WebGLRenderingContext, type: number, source: string) {
-      const shader = gl.createShader(type);
+    function createShader(context: WebGLRenderingContext, type: number, source: string) {
+      const shader = context.createShader(type);
       if (!shader) return null;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        console.error(gl.getShaderInfoLog(shader));
-        gl.deleteShader(shader);
+      context.shaderSource(shader, source);
+      context.compileShader(shader);
+      if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+        console.error(context.getShaderInfoLog(shader));
+        context.deleteShader(shader);
         return null;
       }
       return shader;
@@ -161,92 +151,132 @@ export default function MetallicInkBackground() {
       console.error(gl.getProgramInfoLog(program));
       return;
     }
-    programRef.current = program;
     gl.useProgram(program);
 
     const posBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1, -1, 1, -1, -1, 1,
-      -1, 1, 1, -1, 1, 1,
-    ]), gl.STATIC_DRAW);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+      gl.STATIC_DRAW
+    );
 
     const posLoc = gl.getAttribLocation(program, 'a_position');
     gl.enableVertexAttribArray(posLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
 
-    uniformsRef.current = {
-      u_time: gl.getUniformLocation(program, 'u_time'),
-      u_resolution: gl.getUniformLocation(program, 'u_resolution'),
-      u_mouse: gl.getUniformLocation(program, 'u_mouse'),
-      u_mouseVel: gl.getUniformLocation(program, 'u_mouseVel'),
-      u_mixFactor: gl.getUniformLocation(program, 'u_mixFactor'),
-      u_inkColor: gl.getUniformLocation(program, 'u_inkColor'),
-    };
+    const uTime = gl.getUniformLocation(program, 'u_time');
+    const uResolution = gl.getUniformLocation(program, 'u_resolution');
+    const uMouse = gl.getUniformLocation(program, 'u_mouse');
+    const uMouseVel = gl.getUniformLocation(program, 'u_mouseVel');
+    const uMixFactor = gl.getUniformLocation(program, 'u_mixFactor');
+    const uInkColor = gl.getUniformLocation(program, 'u_inkColor');
+
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const startTime = Date.now();
+    const mouse = { x: 0.5, y: 0.5, prevX: 0.5, prevY: 0.5, vel: 0 };
+    let mixFactor = prefersReducedMotion ? 1.0 : 0;
+    let rafId: number | null = null;
+    let isVisible = true;
+    let disposed = false;
 
     function resize() {
       if (!canvas || !gl) return;
       const dpr = Math.min(window.devicePixelRatio, 1.5);
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
+      canvas.width = canvas.clientWidth * dpr;
+      canvas.height = canvas.clientHeight * dpr;
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
-    resize();
-    window.addEventListener('resize', resize);
 
-    const handleMouseMove = (e: MouseEvent) => {
-      mouseRef.current.prevX = mouseRef.current.x;
-      mouseRef.current.prevY = mouseRef.current.y;
-      mouseRef.current.x = e.clientX / window.innerWidth;
-      mouseRef.current.y = 1.0 - e.clientY / window.innerHeight;
-      const dx = mouseRef.current.x - mouseRef.current.prevX;
-      const dy = mouseRef.current.y - mouseRef.current.prevY;
-      mouseRef.current.vel = Math.min(1.0, Math.sqrt(dx * dx + dy * dy) * 10);
-    };
-    window.addEventListener('mousemove', handleMouseMove);
+    function drawFrame() {
+      if (!canvas || !gl) return;
+      const elapsed = (Date.now() - startTime) / 1000;
+      gl.uniform1f(uTime, elapsed);
+      gl.uniform2f(uResolution, canvas.width, canvas.height);
+      gl.uniform2f(uMouse, mouse.x, mouse.y);
+      gl.uniform1f(uMouseVel, mouse.vel);
+      gl.uniform1f(uMixFactor, mixFactor);
+      gl.uniform3f(uInkColor, 0.29, 0.39, 0.25);
+      mouse.vel *= 0.95;
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
 
-    // Ramp up mixFactor on load
-    const rampInterval = setInterval(() => {
-      mixFactorRef.current = Math.min(1.0, mixFactorRef.current + 0.008);
-    }, 16);
-    setTimeout(() => clearInterval(rampInterval), 3000);
-
-    function render() {
-      if (!gl || !programRef.current || !isVisibleRef.current) {
-        rafRef.current = requestAnimationFrame(render);
+    function renderLoop() {
+      if (disposed || !isVisible) {
+        rafId = null;
         return;
       }
-
-      const elapsed = (Date.now() - startTimeRef.current) / 1000;
-      const u = uniformsRef.current;
-
-      gl.uniform1f(u.u_time, elapsed);
-      gl.uniform2f(u.u_resolution, canvas!.width, canvas!.height);
-      gl.uniform2f(u.u_mouse, mouseRef.current.x, mouseRef.current.y);
-      gl.uniform1f(u.u_mouseVel, mouseRef.current.vel);
-      gl.uniform1f(u.u_mixFactor, mixFactorRef.current);
-      gl.uniform3f(u.u_inkColor, 0.29, 0.39, 0.25);
-
-      mouseRef.current.vel *= 0.95;
-
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      rafRef.current = requestAnimationFrame(render);
+      drawFrame();
+      rafId = requestAnimationFrame(renderLoop);
     }
-    rafRef.current = requestAnimationFrame(render);
 
-    // Visibility observer
+    function startLoop() {
+      if (!prefersReducedMotion && rafId === null && !disposed) {
+        rafId = requestAnimationFrame(renderLoop);
+      }
+    }
+
+    function stopLoop() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    const handleResize = () => {
+      resize();
+      if (prefersReducedMotion) drawFrame();
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (prefersReducedMotion) return;
+      mouse.prevX = mouse.x;
+      mouse.prevY = mouse.y;
+      mouse.x = e.clientX / window.innerWidth;
+      mouse.y = 1.0 - e.clientY / window.innerHeight;
+      const dx = mouse.x - mouse.prevX;
+      const dy = mouse.y - mouse.prevY;
+      mouse.vel = Math.min(1.0, Math.sqrt(dx * dx + dy * dy) * 10);
+    };
+
+    resize();
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+
+    let rampInterval: ReturnType<typeof setInterval> | null = null;
+    let rampTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    if (prefersReducedMotion) {
+      drawFrame();
+    } else {
+      rampInterval = setInterval(() => {
+        mixFactor = Math.min(1.0, mixFactor + 0.008);
+      }, 16);
+      rampTimeout = setTimeout(() => {
+        if (rampInterval) clearInterval(rampInterval);
+      }, 3000);
+      startLoop();
+    }
+
     const observer = new IntersectionObserver(
-      ([entry]) => { isVisibleRef.current = entry.isIntersecting; },
+      ([entry]) => {
+        isVisible = entry.isIntersecting;
+        if (isVisible) {
+          startLoop();
+        } else {
+          stopLoop();
+        }
+      },
       { threshold: 0 }
     );
     observer.observe(canvas);
 
     return () => {
-      cancelAnimationFrame(rafRef.current);
-      clearInterval(rampInterval);
-      window.removeEventListener('resize', resize);
+      disposed = true;
+      stopLoop();
+      if (rampInterval) clearInterval(rampInterval);
+      if (rampTimeout) clearTimeout(rampTimeout);
+      window.removeEventListener('resize', handleResize);
       window.removeEventListener('mousemove', handleMouseMove);
       observer.disconnect();
     };
@@ -255,6 +285,7 @@ export default function MetallicInkBackground() {
   return (
     <canvas
       ref={canvasRef}
+      aria-hidden="true"
       style={{
         position: 'absolute',
         top: 0,
