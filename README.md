@@ -1,73 +1,38 @@
-# React + TypeScript + Vite
+# BCI | Balandin Cloud Infrastructure
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Лендинг и калькулятор окупаемости (ROI) для внедрения корпоративных RAG-агентов первой линии техподдержки (L1) с соблюдением 152-ФЗ: РФ-облако, аренда выделенного GPU в РФ ЦОД или On-Premise Air-Gap.
 
-Currently, two official plugins are available:
+**Продакшн:** https://balandin-cloud.ru/
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## Стек
+- **Фронтенд:** Next.js 15 (App Router, `output: 'export'`), React 19, TypeScript
+- **Стили и шрифты:** Tailwind CSS v3, локальные шрифты через `next/font/google` (`Inter`, `JetBrains Mono`, `Playfair Display`)
+- **Экспорт PDF в ROI-калькуляторе:** ленивый импорт `html2canvas` и `jspdf`
+- **SEO / AI-SEO:** динамический `src/app/sitemap.ts`, `public/robots.txt`, `public/llms.txt`, JSON-LD `@graph` (`Organization`, `Person`, `Service`, `FAQPage`), `src/app/opengraph-image.jpg`
+- **Приём заявок:** Cloudflare Worker в `workers/telegram-leads/` (отправляет лиды в Telegram-бот, при недоступности вебхука форма откатывается к предзаполненному сообщению в Telegram)
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Локальная разработка
+```bash
+npm install
+npm run dev      # http://localhost:3000
+npm run lint     # ESLint
+npm run build    # статический экспорт в ./out
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Деплой (GitHub Pages)
+Деплой настроен через GitHub Actions ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) при каждом пуше в ветку `main`.
+- Источник GitHub Pages: **GitHub Actions** (`build_type: workflow`).
+- Переменная репозитория `NEXT_PUBLIC_WEBHOOK_URL` (Settings → Secrets and variables → Actions → Variables) задаёт URL вебхука для формы заявок.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Cloudflare Worker (заявки в Telegram)
+Исходники лежат в [`workers/telegram-leads/`](workers/telegram-leads/) (секреты в git не хранятся).
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+cd workers/telegram-leads
+npx wrangler login
+npx wrangler deploy
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_CHAT_ID
 ```
+
+При смене URL воркера (например, после привязки собственного поддомена) обновите `NEXT_PUBLIC_WEBHOOK_URL` в GitHub Variables и перезапустите workflow `Deploy to GitHub Pages`.
