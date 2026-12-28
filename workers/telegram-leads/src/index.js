@@ -31,6 +31,9 @@ function corsHeaders(allowedOrigin) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Vary': 'Origin',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
@@ -63,7 +66,7 @@ export default {
     }
 
     if (request.method === 'GET') {
-      return jsonResponse({ ok: true, service: 'bci-telegram-leads' }, 200, allowedOrigin);
+      return jsonResponse({ ok: true }, 200, allowedOrigin);
     }
 
     if (request.method !== 'POST') {
@@ -72,6 +75,11 @@ export default {
 
     if (!allowedOrigin) {
       return jsonResponse({ ok: false, error: 'Origin not allowed' }, 403, null);
+    }
+
+    const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (!contentType.startsWith('application/json')) {
+      return jsonResponse({ ok: false, error: 'Unsupported Media Type' }, 415, allowedOrigin);
     }
 
     const contentLength = Number(request.headers.get('Content-Length') || '0');

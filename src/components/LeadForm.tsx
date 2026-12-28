@@ -127,6 +127,12 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
         }),
       });
 
+      if (response.status === 429) {
+        setErrorMessage('Слишком много запросов. Подождите пару минут или напишите напрямую в Telegram.');
+        setStatus('error');
+        return;
+      }
+
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -349,6 +355,7 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
           <Link
             href="/privacy/"
             target="_blank"
+            rel="noopener noreferrer"
             className="text-brand-base underline underline-offset-2 hover:brightness-110"
           >
             политикой обработки персональных данных
