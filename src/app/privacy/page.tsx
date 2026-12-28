@@ -80,7 +80,7 @@ export default function PrivacyPage() {
               >
                 @BalandinEugene
               </a>
-              ). Сайт также использует обезличенную веб-аналитику для оценки посещаемости.
+              ). Сайт не использует сторонние рекламные трекеры, Google Analytics / GTM и маркетинговые cookies.
             </p>
           </section>
 

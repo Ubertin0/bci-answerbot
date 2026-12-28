@@ -1,7 +1,6 @@
 import './globals.css';
 import type { Metadata } from 'next';
 import { Inter, JetBrains_Mono, Playfair_Display } from 'next/font/google';
-import { GoogleTagManager } from '@next/third-parties/google';
 import { FAQ_ITEMS } from '../data/faq';
 
 const inter = Inter({
@@ -182,7 +181,6 @@ export default function RootLayout({
         />
         {children}
       </body>
-      <GoogleTagManager gtmId="GTM-TTT5QVPC" />
     </html>
   );
 }
