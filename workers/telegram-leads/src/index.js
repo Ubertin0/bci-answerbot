@@ -3,6 +3,13 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://www.balandin-cloud.ru',
 ];
 
+const DEFAULT_TURNSTILE_HOSTNAMES = [
+  'balandin-cloud.ru',
+  'www.balandin-cloud.ru',
+];
+
+const EXPECTED_TURNSTILE_ACTION = 'contact';
+const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const MAX_BODY_BYTES = 16 * 1024;
 
 function escapeHtml(value) {
@@ -49,6 +56,74 @@ function jsonResponse(payload, status, allowedOrigin) {
     status,
     headers: corsHeaders(allowedOrigin),
   });
+}
+
+async function verifyTurnstile(token, clientIp, env) {
+  if (!env.TURNSTILE_SECRET_KEY) {
+    console.error(JSON.stringify({ event: 'missing_turnstile_secret' }));
+    return { ok: false, status: 500, error: 'Server is not configured' };
+  }
+
+  if (typeof token !== 'string' || token.length === 0 || token.length > 2048) {
+    return { ok: false, status: 403, error: 'Bot verification failed' };
+  }
+
+  const extraHostnames = env.TURNSTILE_HOSTNAMES
+    ? env.TURNSTILE_HOSTNAMES.split(',').map((h) => h.trim()).filter(Boolean)
+    : [];
+  const expectedHostnames = new Set([...DEFAULT_TURNSTILE_HOSTNAMES, ...extraHostnames]);
+
+  if (expectedHostnames.size === 0) {
+    return { ok: false, status: 500, error: 'Server is not configured' };
+  }
+
+  const formParams = new URLSearchParams({
+    secret: env.TURNSTILE_SECRET_KEY,
+    response: token,
+  });
+  if (clientIp) {
+    formParams.set('remoteip', clientIp);
+  }
+
+  let result;
+  try {
+    const res = await fetch(TURNSTILE_VERIFY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10000),
+      body: formParams,
+    });
+    if (!res.ok) {
+      console.error(JSON.stringify({ event: 'turnstile_http_error', status: res.status }));
+      return { ok: false, status: 403, error: 'Bot verification failed' };
+    }
+    result = await res.json();
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: 'turnstile_fetch_exception',
+        message: err instanceof Error ? err.message : 'unknown',
+      })
+    );
+    return { ok: false, status: 403, error: 'Bot verification failed' };
+  }
+
+  if (
+    !result ||
+    result.success !== true ||
+    result.action !== EXPECTED_TURNSTILE_ACTION ||
+    !expectedHostnames.has(result.hostname)
+  ) {
+    console.warn(
+      JSON.stringify({
+        event: 'turnstile_rejected',
+        codes: Array.isArray(result?.['error-codes']) ? result['error-codes'] : [],
+      })
+    );
+    return { ok: false, status: 403, error: 'Bot verification failed' };
+  }
+
+  return { ok: true };
 }
 
 export default {
@@ -131,6 +206,20 @@ export default {
       return jsonResponse(
         { ok: false, error: 'Fields "name" and "contact" are required' },
         400,
+        allowedOrigin
+      );
+    }
+
+    const clientIp = request.headers.get('CF-Connecting-IP') || '';
+    const turnstileCheck = await verifyTurnstile(
+      data['cf-turnstile-response'],
+      clientIp,
+      env
+    );
+    if (!turnstileCheck.ok) {
+      return jsonResponse(
+        { ok: false, error: turnstileCheck.error },
+        turnstileCheck.status,
         allowedOrigin
       );
     }

@@ -1,10 +1,35 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import Script from 'next/script';
 import { Check, Copy, ExternalLink, Send } from 'lucide-react';
 
 type FormStatus = 'idle' | 'loading' | 'success_webhook' | 'success_telegram' | 'error';
+
+type TurnstileWidgetId = string;
+
+interface TurnstileRenderOptions {
+  sitekey: string;
+  action: string;
+  theme?: 'light' | 'dark' | 'auto';
+  language?: string;
+  callback: (token: string) => void;
+  'expired-callback'?: () => void;
+  'error-callback'?: () => void;
+}
+
+interface TurnstileApi {
+  render: (container: HTMLElement, options: TurnstileRenderOptions) => TurnstileWidgetId;
+  reset: (widgetId: TurnstileWidgetId) => void;
+  remove: (widgetId: TurnstileWidgetId) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 interface LeadFormProps {
   selectedPlan?: string;
@@ -24,12 +49,23 @@ const CONTOUR_OPTIONS = [
   'On-Premise Air-Gap',
 ];
 
+const TURNSTILE_ACTION = 'contact';
+
 export default function LeadForm({ selectedPlan }: LeadFormProps) {
+  const webhookUrl = process.env.NEXT_PUBLIC_WEBHOOK_URL;
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+  const isTurnstileEnabled = Boolean(webhookUrl && turnstileSiteKey);
+
   const [status, setStatus] = useState<FormStatus>('idle');
   const [errorMessage, setErrorMessage] = useState('');
   const [telegramUrl, setTelegramUrl] = useState('');
   const [messageText, setMessageText] = useState('');
   const [copied, setCopied] = useState(false);
+
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileError, setTurnstileError] = useState(false);
+  const turnstileContainerRef = useRef<HTMLDivElement>(null);
+  const turnstileWidgetIdRef = useRef<TurnstileWidgetId | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -47,6 +83,55 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
       setFormData((prev) => ({ ...prev, plan: selectedPlan }));
     }
   }, [selectedPlan]);
+
+  const renderTurnstile = useCallback(() => {
+    if (
+      !isTurnstileEnabled ||
+      !turnstileSiteKey ||
+      !turnstileContainerRef.current ||
+      !window.turnstile ||
+      turnstileWidgetIdRef.current !== null
+    ) {
+      return;
+    }
+
+    turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+      sitekey: turnstileSiteKey,
+      action: TURNSTILE_ACTION,
+      theme: 'dark',
+      language: 'ru',
+      callback: (token: string) => {
+        setTurnstileToken(token);
+        setTurnstileError(false);
+      },
+      'expired-callback': () => {
+        setTurnstileToken('');
+      },
+      'error-callback': () => {
+        setTurnstileToken('');
+        setTurnstileError(true);
+      },
+    });
+  }, [isTurnstileEnabled, turnstileSiteKey]);
+
+  useEffect(() => {
+    if (!isTurnstileEnabled) return;
+
+    if (status === 'idle' || status === 'error') {
+      renderTurnstile();
+    }
+
+    return () => {
+      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // Widget may already be detached during view transition
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [isTurnstileEnabled, status, renderTurnstile]);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -97,9 +182,16 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
       return;
     }
 
+    if (isTurnstileEnabled && !turnstileToken) {
+      setErrorMessage(
+        'Пожалуйста, дождитесь завершения проверки защиты от ботов (или напишите напрямую в Telegram).'
+      );
+      setStatus('error');
+      return;
+    }
+
     setStatus('loading');
 
-    const webhookUrl = process.env.NEXT_PUBLIC_WEBHOOK_URL;
     const formattedMessage = buildMessageText();
     const tgLink = `https://t.me/BalandinEugene?text=${encodeURIComponent(formattedMessage)}`;
 
@@ -123,12 +215,23 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
           plan: formData.plan,
           contour: formData.contour,
           comment: formData.comment.trim(),
+          'cf-turnstile-response': turnstileToken,
           timestamp: new Date().toISOString(),
         }),
       });
 
       if (response.status === 429) {
-        setErrorMessage('Слишком много запросов. Подождите пару минут или напишите напрямую в Telegram.');
+        setErrorMessage(
+          'Слишком много запросов. Подождите пару минут или напишите напрямую в Telegram.'
+        );
+        setStatus('error');
+        return;
+      }
+
+      if (response.status === 403) {
+        setErrorMessage(
+          'Проверка защиты от ботов не пройдена. Попробуйте отправить форму ещё раз или напишите напрямую в Telegram.'
+        );
         setStatus('error');
         return;
       }
@@ -142,6 +245,15 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
       console.error('Webhook submission failed:', error);
       window.open(tgLink, '_blank', 'noopener,noreferrer');
       setStatus('success_telegram');
+    } finally {
+      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
+        try {
+          window.turnstile.reset(turnstileWidgetIdRef.current);
+        } catch {
+          // Ignore reset errors if widget was unmounted
+        }
+      }
+      setTurnstileToken('');
     }
   };
 
@@ -221,160 +333,193 @@ export default function LeadForm({ selectedPlan }: LeadFormProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label htmlFor="lead-name" className="block text-xs font-mono text-warmgray/80 mb-2">
-            Имя <span className="text-red-400">*</span>
-          </label>
-          <input
-            type="text"
-            id="lead-name"
-            name="name"
-            value={formData.name}
-            onChange={handleChange}
-            required
-            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
-            placeholder="Ваше имя"
-          />
-        </div>
-
-        <div>
-          <label htmlFor="lead-contact" className="block text-xs font-mono text-warmgray/80 mb-2">
-            Telegram или Email <span className="text-red-400">*</span>
-          </label>
-          <input
-            type="text"
-            id="lead-contact"
-            name="contact"
-            value={formData.contact}
-            onChange={handleChange}
-            required
-            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
-            placeholder="@username или email"
-          />
-        </div>
-      </div>
-
-      <div>
-        <label htmlFor="lead-company" className="block text-xs font-mono text-warmgray/80 mb-2">
-          Компания
-        </label>
-        <input
-          type="text"
-          id="lead-company"
-          name="company"
-          value={formData.company}
-          onChange={handleChange}
-          className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
-          placeholder="Название компании (необязательно)"
+    <>
+      {isTurnstileEnabled && (
+        <Script
+          src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+          strategy="afterInteractive"
+          onReady={renderTurnstile}
         />
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label htmlFor="lead-plan" className="block text-xs font-mono text-warmgray/80 mb-2">
-            Интересующий формат
-          </label>
-          <select
-            id="lead-plan"
-            name="plan"
-            value={formData.plan}
-            onChange={handleChange}
-            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-brand-base transition-colors"
-          >
-            {PLAN_OPTIONS.map((opt) => (
-              <option key={opt} value={opt} className="bg-[#0a0a0a]">
-                {opt}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label htmlFor="lead-contour" className="block text-xs font-mono text-warmgray/80 mb-2">
-            Желаемый контур
-          </label>
-          <select
-            id="lead-contour"
-            name="contour"
-            value={formData.contour}
-            onChange={handleChange}
-            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-brand-base transition-colors"
-          >
-            {CONTOUR_OPTIONS.map((opt) => (
-              <option key={opt} value={opt} className="bg-[#0a0a0a]">
-                {opt}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div>
-        <label htmlFor="lead-comment" className="block text-xs font-mono text-warmgray/80 mb-2">
-          Коротко о задаче
-        </label>
-        <textarea
-          id="lead-comment"
-          name="comment"
-          rows={3}
-          value={formData.comment}
-          onChange={handleChange}
-          className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors resize-none"
-          placeholder="Сколько операторов L1, какой Helpdesk (Jira / Битрикс24 / OTRS / Telegram)..."
-        />
-      </div>
-
-      {/* Honeypot */}
-      <div className="hidden" aria-hidden="true">
-        <label htmlFor="lead-honeypot">Leave this empty</label>
-        <input
-          type="text"
-          id="lead-honeypot"
-          name="honeypot"
-          value={formData.honeypot}
-          onChange={handleChange}
-          tabIndex={-1}
-          autoComplete="off"
-        />
-      </div>
-
-      <div className="flex items-start gap-3">
-        <input
-          type="checkbox"
-          id="lead-consent"
-          name="consent"
-          checked={formData.consent}
-          onChange={handleChange}
-          required
-          className="mt-1 w-4 h-4 accent-[#D2D8B2]"
-        />
-        <label htmlFor="lead-consent" className="text-xs font-mono text-warmgray/75 leading-relaxed">
-          Я согласен на обработку персональных данных в соответствии с{' '}
-          <Link
-            href="/privacy/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-brand-base underline underline-offset-2 hover:brightness-110"
-          >
-            политикой обработки персональных данных
-          </Link>{' '}
-          <span className="text-red-400">*</span>
-        </label>
-      </div>
-
-      {status === 'error' && (
-        <div className="text-red-400 text-xs font-mono">{errorMessage}</div>
       )}
 
-      <button
-        type="submit"
-        disabled={!formData.consent || status === 'loading'}
-        className="w-full py-4 bg-brand-base text-[#040404] font-heading font-bold text-sm rounded-lg hover:brightness-110 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:brightness-100"
-      >
-        {status === 'loading' ? 'Отправка...' : 'Отправить заявку'}
-      </button>
-    </form>
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="lead-name" className="block text-xs font-mono text-warmgray/80 mb-2">
+              Имя <span className="text-red-400">*</span>
+            </label>
+            <input
+              type="text"
+              id="lead-name"
+              name="name"
+              value={formData.name}
+              onChange={handleChange}
+              required
+              className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
+              placeholder="Ваше имя"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="lead-contact" className="block text-xs font-mono text-warmgray/80 mb-2">
+              Telegram или Email <span className="text-red-400">*</span>
+            </label>
+            <input
+              type="text"
+              id="lead-contact"
+              name="contact"
+              value={formData.contact}
+              onChange={handleChange}
+              required
+              className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
+              placeholder="@username или email"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="lead-company" className="block text-xs font-mono text-warmgray/80 mb-2">
+            Компания
+          </label>
+          <input
+            type="text"
+            id="lead-company"
+            name="company"
+            value={formData.company}
+            onChange={handleChange}
+            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors"
+            placeholder="Название компании (необязательно)"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="lead-plan" className="block text-xs font-mono text-warmgray/80 mb-2">
+              Интересующий формат
+            </label>
+            <select
+              id="lead-plan"
+              name="plan"
+              value={formData.plan}
+              onChange={handleChange}
+              className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-brand-base transition-colors"
+            >
+              {PLAN_OPTIONS.map((opt) => (
+                <option key={opt} value={opt} className="bg-[#0a0a0a]">
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="lead-contour" className="block text-xs font-mono text-warmgray/80 mb-2">
+              Желаемый контур
+            </label>
+            <select
+              id="lead-contour"
+              name="contour"
+              value={formData.contour}
+              onChange={handleChange}
+              className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-brand-base transition-colors"
+            >
+              {CONTOUR_OPTIONS.map((opt) => (
+                <option key={opt} value={opt} className="bg-[#0a0a0a]">
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="lead-comment" className="block text-xs font-mono text-warmgray/80 mb-2">
+            Коротко о задаче
+          </label>
+          <textarea
+            id="lead-comment"
+            name="comment"
+            rows={3}
+            value={formData.comment}
+            onChange={handleChange}
+            className="w-full px-4 py-3 bg-[#0a0a0a] border border-white/15 rounded-lg text-white font-mono text-sm placeholder:text-warmgray/35 focus:outline-none focus:border-brand-base transition-colors resize-none"
+            placeholder="Сколько операторов L1, какой Helpdesk (Jira / Битрикс24 / OTRS / Telegram)..."
+          />
+        </div>
+
+        {/* Honeypot */}
+        <div className="hidden" aria-hidden="true">
+          <label htmlFor="lead-honeypot">Leave this empty</label>
+          <input
+            type="text"
+            id="lead-honeypot"
+            name="honeypot"
+            value={formData.honeypot}
+            onChange={handleChange}
+            tabIndex={-1}
+            autoComplete="off"
+          />
+        </div>
+
+        <div className="flex items-start gap-3">
+          <input
+            type="checkbox"
+            id="lead-consent"
+            name="consent"
+            checked={formData.consent}
+            onChange={handleChange}
+            required
+            className="mt-1 w-4 h-4 accent-[#D2D8B2]"
+          />
+          <label htmlFor="lead-consent" className="text-xs font-mono text-warmgray/75 leading-relaxed">
+            Я согласен на обработку персональных данных в соответствии с{' '}
+            <Link
+              href="/privacy/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-brand-base underline underline-offset-2 hover:brightness-110"
+            >
+              политикой обработки персональных данных
+            </Link>{' '}
+            <span className="text-red-400">*</span>
+          </label>
+        </div>
+
+        {isTurnstileEnabled && (
+          <div className="space-y-2">
+            <div ref={turnstileContainerRef} className="min-h-[65px]" />
+            {turnstileError && (
+              <p className="font-mono text-[11px] text-amber-300 leading-relaxed">
+                Не удалось загрузить проверку Cloudflare (возможно, её блокирует расширение
+                браузера) — напишите напрямую в Telegram{' '}
+                <a
+                  href="https://t.me/BalandinEugene"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-brand-base underline underline-offset-2"
+                >
+                  @BalandinEugene
+                </a>
+                .
+              </p>
+            )}
+          </div>
+        )}
+
+        {status === 'error' && (
+          <div className="text-red-400 text-xs font-mono" role="alert">
+            {errorMessage}
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={!formData.consent || status === 'loading' || (isTurnstileEnabled && !turnstileToken)}
+          className="w-full py-4 bg-brand-base text-[#040404] font-heading font-bold text-sm rounded-lg hover:brightness-110 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:brightness-100"
+        >
+          {status === 'loading' ? 'Отправка...' : 'Отправить заявку'}
+        </button>
+      </form>
+    </>
   );
 }
