@@ -128,9 +128,13 @@ async function verifyTurnstile(token, clientIp, env) {
 
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url);
     const allowedOrigin = getAllowedOrigin(request, env);
 
     if (request.method === 'OPTIONS') {
+      if (url.pathname !== '/submit') {
+        return jsonResponse({ ok: false, error: 'Not found' }, 404, allowedOrigin);
+      }
       if (!allowedOrigin) {
         return new Response(null, { status: 403 });
       }
@@ -140,12 +144,16 @@ export default {
       });
     }
 
-    if (request.method === 'GET') {
+    if (request.method === 'GET' && url.pathname === '/') {
       return jsonResponse({ ok: true }, 200, allowedOrigin);
     }
 
     if (request.method !== 'POST') {
       return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, allowedOrigin);
+    }
+
+    if (url.pathname !== '/submit') {
+      return jsonResponse({ ok: false, error: 'Not found' }, 404, allowedOrigin);
     }
 
     if (!allowedOrigin) {

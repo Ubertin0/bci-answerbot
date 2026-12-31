@@ -2,6 +2,13 @@
   "name": "bci-telegram-leads",
   "main": "src/index.js",
   "compatibility_date": "2026-12-27",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "leads.balandin-cloud.ru",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "traces": {
